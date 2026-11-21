@@ -1,21 +1,39 @@
 'use client';
 
-import { removeAccountAction } from '@/app/actions/social';
+import type { ReactNode } from 'react';
 
-/** Removes an account that is not working. Asks first, because its post history goes with it. */
-export function RemoveAccountButton({ id, name }: { id: string; name: string }) {
+/**
+ * A button inside a form that asks first, for actions that cannot be undone or that stop work in progress. With
+ * `disabled` it only shows the reason on hover, so the rule (such as "disconnect before deleting") stays visible.
+ */
+export function ConfirmButton({
+  action,
+  id,
+  message,
+  className,
+  disabled,
+  why,
+  children,
+}: {
+  action: (data: FormData) => void | Promise<void>;
+  id: string;
+  message: string;
+  className: string;
+  disabled?: boolean;
+  /** Shown as the tooltip on a disabled button. */
+  why?: string;
+  children: ReactNode;
+}) {
   return (
     <form
-      action={removeAccountAction}
+      action={action}
       onSubmit={(event) => {
-        if (!window.confirm(`Remove ${name} for good? Its post history is deleted too. This cannot be undone.`)) {
-          event.preventDefault();
-        }
+        if (!window.confirm(message)) event.preventDefault();
       }}
     >
       <input type="hidden" name="id" value={id} />
-      <button type="submit" className="text-danger hover:underline">
-        Remove
+      <button type="submit" disabled={disabled} title={disabled ? why : undefined} className={className}>
+        {children}
       </button>
     </form>
   );

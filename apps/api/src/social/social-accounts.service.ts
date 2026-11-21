@@ -287,14 +287,15 @@ export class SocialAccountsService {
   }
 
   /**
-   * Deletes an account that is not working (failed, expiring or already disconnected), for good. Its post history goes
-   * with it, so a working account must be disconnected first. Staff that posted to it stop listing it.
+   * Deletes a disconnected account (or one that has failed), for good. Its post history goes with it, so a connected
+   * account, even one about to expire, must be disconnected first. Staff that posted to it stop listing it.
    */
   async remove(ctx: WorkspaceContext, id: string) {
     await this.tx(ctx, async (m) => {
       const account = await m.findOneBy(ConnectedAccount, { workspaceId: ctx.workspaceId, id });
       if (!account) throw AppError.notFound('Account not found.');
-      if (account.health === 'ok') throw AppError.conflict('Disconnect this account first, then remove it.');
+      // Only a disconnected account (or one that already failed) can go: a connected one must be disconnected first.
+      if (account.health !== 'broken') throw AppError.conflict('Disconnect this account first, then delete it.');
       await m.query(
         `UPDATE staff_members
             SET settings = jsonb_set(

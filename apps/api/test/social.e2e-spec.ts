@@ -316,8 +316,13 @@ describe('posts and disconnecting', () => {
     expect(row.intent.state).toBe('cancelled');
   });
 
-  it('removes an account that is not working for good, and refuses one that still is', async () => {
+  it('deletes only a disconnected account, for good, and refuses one that is still connected', async () => {
     const w = await accountWithPost('post5');
+    await t.http().delete(`/v1/social/accounts/${w.account.id}/remove`).set(w.as).expect(409);
+    // Still connected, even if its login is about to run out: it must be disconnected first.
+    await withTenant(db, { workspaceId: w.workspaceId, userId: null }, (m) =>
+      m.update(ConnectedAccount, { id: w.account.id }, { health: 'degraded' }),
+    );
     await t.http().delete(`/v1/social/accounts/${w.account.id}/remove`).set(w.as).expect(409);
     // Disconnecting leaves it broken; now it can go.
     await t.http().delete(`/v1/social/accounts/${w.account.id}`).set(w.as).expect(204);

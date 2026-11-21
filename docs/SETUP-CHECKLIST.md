@@ -240,6 +240,19 @@ settings).
       Accounts page shows no reach for those two (followers still work).
 - Messaging (`META_MESSAGING=true`) needs more permissions and App Review, and is off.
 
+**Testing the connection, and what its messages mean.** On **Connections**, click **Connect** on Facebook Page or
+Instagram. Meta's address should contain `config_id=…`; if it does not, `META_LOGIN_CONFIG_ID` is missing on Render.
+Sign in with a Facebook account that is an admin, developer or tester of the Meta app **and** has full control of the
+Page, and tick the Page (and Instagram account) on Meta's screen. If it fails, the red message names the cause:
+
+| Message | Cause and fix |
+|---|---|
+| Meta did not give us permission to see your Pages | `pages_show_list` is not in the login configuration. Add it and connect again. |
+| Meta shared no Pages from this login | No Page was ticked, the account lacks full control of it, or the Page is in a business portfolio and `business_management` is not in the configuration. |
+| Your Page has no Instagram professional account linked | In Instagram switch to a business or creator account, then link it to the Page (Page settings, Linked accounts). |
+
+A failed attempt connects nothing and leaves no half-made account, so you can fix the setting and try again straight away.
+
 ## 10. X
 
 - [ ] https://developer.x.com, choose a plan that allows posting at our volume (this is a paid decision).

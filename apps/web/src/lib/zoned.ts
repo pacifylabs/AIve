@@ -32,24 +32,6 @@ export function localTime(iso: string, timeZone: string): string {
   return `${p.hour}:${p.minute}`;
 }
 
-/** Minutes the zone is ahead of UTC at that instant. */
-function offsetMinutes(instant: Date, timeZone: string): number {
-  const p = parts(instant.toISOString(), timeZone);
-  const asUtc = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute);
-  return Math.round((asUtc - Math.floor(instant.getTime() / 60_000) * 60_000) / 60_000);
-}
-
-/** The instant that shows the same local time as `iso`, on the local day `day` (YYYY-MM-DD). */
-export function sameTimeOnDay(iso: string, day: string, timeZone: string): string {
-  const [hour, minute] = localTime(iso, timeZone).split(':').map(Number) as [number, number];
-  const [year, month, date] = day.split('-').map(Number) as [number, number, number];
-  const wall = Date.UTC(year, month - 1, date, hour, minute);
-  // The offset on the target day, checked twice so a day that crosses a daylight-saving change still lands right.
-  let guess = wall - offsetMinutes(new Date(wall), timeZone) * 60_000;
-  guess = wall - offsetMinutes(new Date(guess), timeZone) * 60_000;
-  return new Date(guess).toISOString();
-}
-
 /** "Lagos time" for Africa/Lagos; UTC stays UTC. */
 export function zoneLabel(timeZone: string): string {
   if (timeZone === 'UTC' || timeZone === 'Etc/UTC') return 'UTC';

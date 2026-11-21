@@ -1,9 +1,16 @@
-import { connectNetworkAction, disconnectAccountAction, removeMentionAction } from '@/app/actions/social';
+import {
+  connectNetworkAction,
+  disconnectAccountAction,
+  removeAccountAction,
+  removeMentionAction,
+} from '@/app/actions/social';
 import { apiOrRedirect } from '@/lib/api';
 import { NETWORK_LABEL } from '@/lib/staff';
+import { NetworkIcon } from '@/components/app/network-icon';
+import { ViewToggle } from '@/components/app/view-toggle';
 import { ConnectLoginForm, type LoginField } from './login-form';
 import { MentionForm } from './mention-form';
-import { RemoveAccountButton } from './remove-button';
+import { ConfirmButton } from './remove-button';
 import { PickAccountsForm } from './pick-form';
 import { Sparkline } from '@/components/app/sparkline';
 import { SignatureForm } from './signature-form';
@@ -54,9 +61,10 @@ interface Pending {
 export default async function AccountsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ pending?: string; error?: string }>;
+  searchParams: Promise<{ pending?: string; error?: string; view?: string }>;
 }) {
-  const { pending, error } = await searchParams;
+  const { pending, error, view: viewParam } = await searchParams;
+  const view = viewParam === 'list' ? 'list' : 'grid';
   const [accounts, networks, choice, staff, stats, mentions] = await Promise.all([
     apiOrRedirect<Account[]>('/social/accounts', '/app/accounts', { workspace: true }),
     apiOrRedirect<Network[]>('/social/networks', '/app/accounts', { workspace: true }),
@@ -74,23 +82,37 @@ export default async function AccountsPage({
   const usesLogin = new Set(
     networks.ok ? networks.data.filter((n) => n.auth === 'credentials').map((n) => n.network) : [],
   );
-  const available = networks.ok ? networks.data.filter((network) => network.configured) : [];
-  const unavailable = networks.ok ? networks.data.filter((network) => !network.configured) : [];
   const needsAttention = new Set(accounts.data.filter((account) => account.health !== 'ok').map((a) => a.network));
+
+  const grid = view === 'grid';
+  const hrefs = { grid: '/app/accounts', list: '/app/accounts?view=list' };
+  const listClass = grid ? 'grid gap-4 sm:grid-cols-2 xl:grid-cols-3' : 'card divide-y divide-line-soft';
+  const itemClass = grid ? 'card flex flex-col gap-4 p-5' : 'flex flex-wrap items-center gap-4 px-5 py-4';
+  const stateOf = (account: Account) =>
+    account.health === 'ok'
+      ? { label: 'Connected', pill: 'pill pill-ok', connected: true }
+      : account.health === 'degraded'
+        ? { label: 'Renew soon', pill: 'pill pill-warn', connected: true }
+        : account.healthReason === 'Disconnected.'
+          ? { label: 'Disconnected', pill: 'pill', connected: false }
+          : { label: 'Failed', pill: 'pill pill-danger', connected: false };
 
   return (
     <>
       <SectionTabs section="connections" />
-      <section className="max-w-3xl space-y-8">
-        <div className="space-y-1">
-          <h1 className="page-title">Social accounts</h1>
-          <p className="text-muted">
-            Where your staff may post. You sign in at the network; we never see your password, and you can disconnect at
-            any time.
-          </p>
+      <section className="space-y-8">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="page-title">Social accounts</h1>
+            <p className="text-muted">
+              Where your staff may post. You sign in at the network; we never see your password. Disconnect an account
+              to stop it, and delete it once it is disconnected.
+            </p>
+          </div>
+          <ViewToggle current={view} hrefs={hrefs} />
         </div>
         {error ? (
-          <p className="rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger" role="alert">
+          <p className="rounded-xl border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger" role="alert">
             {error}
           </p>
         ) : null}
@@ -103,126 +125,185 @@ export default async function AccountsPage({
           <p className="text-sm text-muted">That sign-in expired. Connect again below.</p>
         ) : null}
 
-        {accounts.data.length === 0 ? (
-          <p className="text-sm text-muted">Nothing connected yet.</p>
-        ) : (
-          <ul className="card divide-y divide-line-soft">
-            {accounts.data.map((account) => (
-              <li key={account.id} className="px-5 py-3 text-sm">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <span>
-                    <span className="font-medium">{account.name}</span>
-                    <span className="text-muted"> · {NETWORK_LABEL[account.network] ?? account.network}</span>
-                    <span
-                      className={`ml-2 ${account.health === 'ok' ? 'pill pill-ok' : account.health === 'degraded' ? 'pill pill-warn' : 'pill pill-danger'}`}
-                    >
-                      {account.health === 'ok'
-                        ? 'Connected'
-                        : account.health === 'degraded'
-                          ? 'Renew soon'
-                          : 'Reconnect'}
-                    </span>
-                    {statOf.get(account.id) ? (
-                      <span className="mt-1 flex items-center gap-3 text-xs text-muted">
+        <section aria-labelledby="mine-heading" className="space-y-3">
+          <h2 id="mine-heading" className="font-semibold">
+            Your connections{accounts.data.length ? ` · ${accounts.data.length}` : ''}
+          </h2>
+          {accounts.data.length === 0 ? (
+            <div className="empty">
+              <h3 className="font-medium">Nothing connected yet</h3>
+              <p className="mx-auto mt-1 max-w-md text-sm text-muted">
+                Connect an account below so your staff have somewhere to post.
+              </p>
+            </div>
+          ) : (
+            <ul className={listClass}>
+              {accounts.data.map((account) => {
+                const state = stateOf(account);
+                const stat = statOf.get(account.id);
+                return (
+                  <li key={account.id} className={itemClass}>
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <NetworkIcon network={account.network} />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium">{account.name}</p>
+                        <p className="flex flex-wrap items-center gap-2 text-sm text-muted">
+                          {NETWORK_LABEL[account.network] ?? account.network}
+                          <span className={state.pill}>{state.label}</span>
+                        </p>
+                      </div>
+                    </div>
+                    {account.health !== 'ok' && account.healthReason && account.healthReason !== 'Disconnected.' ? (
+                      <p className={`text-sm ${account.health === 'degraded' ? 'text-amber' : 'text-danger'}`}>
+                        {account.healthReason}
+                      </p>
+                    ) : null}
+                    {stat ? (
+                      <p className="flex items-center gap-3 text-xs text-muted">
                         <span>
-                          {statOf.get(account.id)!.followers.toLocaleString('en-GB')} followers ·{' '}
-                          {statOf.get(account.id)!.change >= 0 ? '+' : ''}
-                          {statOf.get(account.id)!.change.toLocaleString('en-GB')}
-                          {statOf.get(account.id)!.changePct !== null
-                            ? ` (${statOf.get(account.id)!.changePct}%)`
-                            : ''}{' '}
-                          in 30 days
-                          {statOf.get(account.id)!.reach !== null
-                            ? ` · seen ${statOf.get(account.id)!.reach!.toLocaleString('en-GB')} times`
-                            : ''}
+                          {stat.followers.toLocaleString('en-GB')} followers · {stat.change >= 0 ? '+' : ''}
+                          {stat.change.toLocaleString('en-GB')} in 30 days
+                          {stat.reach !== null ? ` · seen ${stat.reach.toLocaleString('en-GB')} times` : ''}
                         </span>
                         <Sparkline
-                          values={statOf.get(account.id)!.series.map((point) => point.followers)}
+                          values={stat.series.map((point) => point.followers)}
                           label="Followers over the last 30 days"
                         />
-                      </span>
+                      </p>
                     ) : null}
-                    {account.health !== 'ok' ? (
-                      <span className={account.health === 'degraded' ? 'block text-amber' : 'block text-danger'}>
-                        {account.health === 'degraded' ? 'Needs attention soon' : 'Needs to be reconnected'}
-                        {account.healthReason ? `: ${account.healthReason}` : ''}
-                      </span>
+                    {account.health !== 'broken' ? (
+                      <details>
+                        <summary className="cursor-pointer text-xs font-medium text-accent hover:underline">
+                          {signatures?.[account.id] ? 'Edit sign-off' : 'Add a sign-off'}
+                        </summary>
+                        <div className="pt-3">
+                          <SignatureForm accountId={account.id} current={signatures?.[account.id] ?? ''} />
+                        </div>
+                      </details>
                     ) : null}
-                  </span>
-                  <span className="flex items-center gap-4">
-                    {account.health !== 'ok' && usesLogin.has(account.network) ? (
-                      <a href={`#connect-${account.network}`} className="font-medium text-accent hover:underline">
-                        Reconnect below
-                      </a>
-                    ) : account.health !== 'ok' ? (
-                      <form action={connectNetworkAction}>
-                        <input type="hidden" name="network" value={account.network} />
-                        <button type="submit" className="font-medium text-accent hover:underline">
-                          Reconnect
-                        </button>
-                      </form>
-                    ) : null}
-                    {account.health === 'ok' ? (
-                      <form action={disconnectAccountAction}>
-                        <input type="hidden" name="id" value={account.id} />
-                        <button type="submit" className="text-danger hover:underline">
-                          Disconnect
-                        </button>
-                      </form>
-                    ) : (
-                      <RemoveAccountButton id={account.id} name={account.name} />
-                    )}
-                  </span>
-                </div>
-                {account.health !== 'broken' ? (
-                  <details className="mt-2">
-                    <summary className="cursor-pointer text-xs font-medium text-accent hover:underline">
-                      {signatures?.[account.id] ? 'Edit sign-off' : 'Add a sign-off'}
-                    </summary>
-                    <div className="pt-3">
-                      <SignatureForm accountId={account.id} current={signatures?.[account.id] ?? ''} />
+                    <div
+                      className={`flex flex-wrap items-center gap-2 ${grid ? 'mt-auto border-t border-line-soft pt-4' : ''}`}
+                    >
+                      {state.connected ? (
+                        <>
+                          {account.health === 'degraded' && !usesLogin.has(account.network) ? (
+                            <form action={connectNetworkAction}>
+                              <input type="hidden" name="network" value={account.network} />
+                              <button type="submit" className="btn btn-sm btn-primary">
+                                Renew
+                              </button>
+                            </form>
+                          ) : null}
+                          <ConfirmButton
+                            action={disconnectAccountAction}
+                            id={account.id}
+                            message={`Disconnect ${account.name}? Posts waiting for it are cancelled. Its history is kept.`}
+                            className="btn btn-sm"
+                          >
+                            Disconnect
+                          </ConfirmButton>
+                          <ConfirmButton
+                            action={removeAccountAction}
+                            id={account.id}
+                            message=""
+                            disabled
+                            why="Disconnect it first, then you can delete it."
+                            className="btn btn-sm"
+                          >
+                            Delete
+                          </ConfirmButton>
+                        </>
+                      ) : (
+                        <>
+                          {usesLogin.has(account.network) ? (
+                            <a href={`#connect-${account.network}`} className="btn btn-sm btn-primary">
+                              Reconnect
+                            </a>
+                          ) : (
+                            <form action={connectNetworkAction}>
+                              <input type="hidden" name="network" value={account.network} />
+                              <button type="submit" className="btn btn-sm btn-primary">
+                                Reconnect
+                              </button>
+                            </form>
+                          )}
+                          <ConfirmButton
+                            action={removeAccountAction}
+                            id={account.id}
+                            message={`Delete ${account.name} for good? Its post history is deleted too. This cannot be undone.`}
+                            className="btn btn-sm btn-danger"
+                          >
+                            Delete
+                          </ConfirmButton>
+                        </>
+                      )}
                     </div>
-                  </details>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
 
-        <div className="space-y-3">
-          <h2 className="font-medium">Connect an account</h2>
-          <ul className="grid gap-2 sm:grid-cols-2">
-            {available.map((network) => (
-              <li key={network.network} className="card p-4 text-sm">
-                <p className="font-medium">{network.label}</p>
-                {network.auth === 'credentials' ? (
+        <section aria-labelledby="add-heading" className="space-y-3">
+          <h2 id="add-heading" className="font-semibold">
+            Add a connection
+          </h2>
+          <ul className={listClass}>
+            {(networks.ok ? networks.data : []).map((network) => (
+              <li key={network.network} className={`${itemClass} ${network.configured ? '' : 'opacity-60'}`}>
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <NetworkIcon network={network.network} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium">{network.label}</p>
+                    {network.configured ? null : <p className="text-sm text-muted">Not switched on yet</p>}
+                  </div>
+                </div>
+                {network.configured && network.auth === 'credentials' ? (
                   <details
                     id={`connect-${network.network}`}
-                    className="mt-2"
                     open={needsAttention.has(network.network)}
+                    className="min-w-0 basis-full"
                   >
-                    <summary className="cursor-pointer font-medium text-accent hover:underline">Connect</summary>
+                    <summary className="btn btn-sm w-fit cursor-pointer list-none">Connect</summary>
                     <div className="pt-3">
                       <ConnectLoginForm network={network.network} fields={network.fields} />
                     </div>
                   </details>
-                ) : (
-                  <form action={connectNetworkAction} className="mt-2">
+                ) : network.configured ? (
+                  <form action={connectNetworkAction}>
                     <input type="hidden" name="network" value={network.network} />
-                    <button type="submit" className="font-medium text-accent hover:underline">
+                    <button type="submit" className="btn btn-sm">
                       Connect
                     </button>
                   </form>
-                )}
+                ) : null}
               </li>
             ))}
           </ul>
-          {unavailable.length ? (
-            <p className="text-sm text-muted">
-              Not switched on for this workspace yet: {unavailable.map((network) => network.label).join(', ')}.
-            </p>
-          ) : null}
-        </div>
+        </section>
+
+        <details className="card p-5">
+          <summary className="cursor-pointer font-medium">Facebook or Instagram not connecting?</summary>
+          <ul className="mt-3 list-disc space-y-1.5 pl-5 text-sm text-text-2">
+            <li>On Meta&apos;s screen, tick your Page (and your Instagram account) before you continue.</li>
+            <li>
+              Sign in with a Facebook account that has full control of the Page, and is an admin, developer or tester of
+              the Meta app.
+            </li>
+            <li>Instagram must be a business or creator account, linked to that Page.</li>
+            <li>
+              In the Meta app&apos;s login configuration, add pages_show_list, pages_manage_posts,
+              pages_read_engagement, instagram_basic and instagram_content_publish. If the Page is in a business
+              portfolio, add business_management too.
+            </li>
+            <li>
+              The address Meta opens should contain <code>config_id</code>. If it does not, META_LOGIN_CONFIG_ID is
+              missing on the server.
+            </li>
+          </ul>
+        </details>
+
         <details className="space-y-3">
           <summary className="cursor-pointer font-medium">Advanced: accounts your staff may tag</summary>
           <p className="pt-3 text-sm text-muted">

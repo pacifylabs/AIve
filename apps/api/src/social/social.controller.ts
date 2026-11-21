@@ -141,7 +141,7 @@ export class SocialController {
     await this.accounts.disconnect(ctx, id);
   }
 
-  /** Permanently removes an account that is not working. A working one must be disconnected first. */
+  /** Permanently deletes a disconnected account. A connected one must be disconnected first. */
   @Delete('accounts/:id/remove')
   @HttpCode(204)
   @RequireRole('admin')

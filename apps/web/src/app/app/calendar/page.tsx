@@ -1,94 +1,101 @@
 import type { WorkspaceResponse } from '@ai-staff/contracts';
 import Link from 'next/link';
-import type { ReactNode } from 'react';
-import { type Tag, TagPill } from '@/components/app/tag';
-import { cancelPostAction, resolvePostAction, setPostTagAction } from '@/app/actions/social';
-import { apiOrRedirect } from '@/lib/api';
-import { localDate, localTime, zoneLabel } from '@/lib/zoned';
-import { DayStrip, DraggablePost } from './calendar-dnd';
-import { PostEditForm } from './post-edit-form';
+import { Icon } from '@/components/app/icons';
+import { NetworkIcon } from '@/components/app/network-icon';
 import { SectionTabs } from '@/components/app/section-tabs';
+import { type Tag, TagPill } from '@/components/app/tag';
+import { ViewToggle } from '@/components/app/view-toggle';
+import { apiOrRedirect } from '@/lib/api';
+import {
+  dayCounts,
+  matches,
+  monthGrid,
+  monthKey,
+  monthWindow,
+  paginate,
+  shiftMonth,
+  STATE_FILTERS,
+  type StateFilter,
+  validDay,
+} from '@/lib/calendar';
+import { NETWORK_LABEL } from '@/lib/staff';
+import { localDate, zoneLabel } from '@/lib/zoned';
+import { type Post, PostItem } from './post-item';
 
 export const metadata = { title: 'Calendar' };
 
-interface Post {
-  id: string;
-  body: string;
-  state: 'scheduled' | 'published' | 'failed' | 'cancelled';
-  scheduledFor: string;
-  permalink: string | null;
-  /** Set when a person wrote the post by hand. */
-  createdBy: string | null;
-  accountId: string;
-  updatedAt: string;
-  followUps: string[];
-  followUpsSent: number;
-  followUpError: string | null;
-  tag: Tag | null;
-  account: { name: string; network: string; health: string } | null;
-  publish: { state: string; error: string | null } | null;
+interface Query {
+  month?: string;
+  day?: string;
+  state?: string;
+  network?: string;
+  tag?: string;
+  view?: string;
+  page?: string;
 }
 
-const STATE: Record<Post['state'], string> = {
-  scheduled: 'Scheduled',
-  published: 'Published',
-  failed: 'Needs you',
-  cancelled: 'Cancelled',
-};
+const PAGE_SIZE = { grid: 6, list: 10 } as const;
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-/** What the person should see: a post the network is still working on, or one we are unsure about, is not just "Scheduled". */
-function label(post: Post): string {
-  if (post.state === 'scheduled' && post.publish?.state === 'processing') return 'Processing at the network';
-  if (post.state === 'scheduled' && post.publish?.state === 'uncertain') return 'Checking whether it went up';
-  return STATE[post.state];
+/** A link back to this page with some of the query changed. Empty values are dropped so addresses stay short. */
+function href(query: Query, change: Partial<Query>): string {
+  const merged = { ...query, ...change };
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(merged)) {
+    if (value && !(key === 'state' && value === 'all') && !(key === 'view' && value === 'grid')) params.set(key, value);
+  }
+  const text = params.toString();
+  return text ? `/app/calendar?${text}` : '/app/calendar';
 }
 
-/** A post that has not been sent and can still be changed or dragged. */
-const isEditable = (post: Post) => post.state === 'scheduled' && (!post.publish || post.publish.state === 'pending');
-
-function Row({ post, children }: { post: Post; children: ReactNode }) {
-  return isEditable(post) ? (
-    <DraggablePost id={post.id} updatedAt={post.updatedAt} scheduledFor={post.scheduledFor}>
-      {children}
-    </DraggablePost>
-  ) : (
-    <li className="space-y-2 px-5 py-3 text-sm">{children}</li>
-  );
-}
-
-const day = (iso: string, timeZone: string) =>
-  new Date(iso).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone });
-
-/** The next two weeks, as days to drop a post on, in the workspace's time zone like the times shown. */
-function nextDays(timeZone: string) {
-  return Array.from({ length: 14 }, (_, index) => {
-    const date = new Date(Date.now() + index * 86_400_000);
-    return {
-      date: localDate(date.toISOString(), timeZone),
-      label: date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone }),
-    };
-  });
-}
-
-export default async function CalendarPage({ searchParams }: { searchParams: Promise<{ tag?: string }> }) {
-  const { tag } = await searchParams;
-  const [posts, tags, workspace] = await Promise.all([
-    apiOrRedirect<Post[]>(`/social/posts${tag ? `?tag=${encodeURIComponent(tag)}` : ''}`, '/app/calendar', {
-      workspace: true,
-    }),
-    apiOrRedirect<Tag[]>('/social/tags', '/app/calendar', { workspace: true }),
-    apiOrRedirect<WorkspaceResponse>('/workspace', '/app/calendar', { workspace: true }),
-  ]);
-  // Times are planned in the workspace's zone (a 09:00 slot is 09:00 there), so they are shown in it too.
+export default async function CalendarPage({ searchParams }: { searchParams: Promise<Query> }) {
+  const query = await searchParams;
+  const workspace = await apiOrRedirect<WorkspaceResponse>('/workspace', '/app/calendar', { workspace: true });
+  // Times are planned in the workspace's zone (a 09:00 slot is 09:00 there), so days are counted in it too.
   const timeZone = workspace.ok ? workspace.data.timezone : 'UTC';
+  const today = localDate(new Date().toISOString(), timeZone);
+  const month = monthKey(query.month, today);
+  const { from, to } = monthWindow(month);
+  const [posts, tags] = await Promise.all([
+    apiOrRedirect<Post[]>(
+      `/social/posts?from=${from}&to=${to}${query.tag ? `&tag=${encodeURIComponent(query.tag)}` : ''}`,
+      '/app/calendar',
+      { workspace: true },
+    ),
+    apiOrRedirect<Tag[]>('/social/tags', '/app/calendar', { workspace: true }),
+  ]);
   if (!posts.ok) return <p className="text-danger">{posts.problem.title}</p>;
   const allTags = tags.ok ? tags.data : [];
 
-  const days = new Map<string, Post[]>();
-  for (const post of posts.data) {
-    const key = localDate(post.scheduledFor, timeZone);
-    days.set(key, [...(days.get(key) ?? []), post]);
-  }
+  const state = (STATE_FILTERS.some(([key]) => key === query.state) ? query.state : 'all') as StateFilter;
+  const network = query.network || null;
+  const view = query.view === 'list' ? 'list' : 'grid';
+  // The month's posts, in the workspace's days; the filters narrow both the counts and the list.
+  const inMonth = posts.data.filter((post) => localDate(post.scheduledFor, timeZone).startsWith(month));
+  const networks = [...new Set(inMonth.map((post) => post.account?.network).filter((n): n is string => Boolean(n)))];
+  const shown = inMonth.filter((post) => matches(post, { state, network }));
+  const counts = dayCounts(shown, timeZone);
+  // The chosen day, else today when this is the current month; "whole month" clears it.
+  const chosen = validDay(query.day) ?? (query.day === 'all' ? null : month === today.slice(0, 7) ? today : null);
+  const wanted = (chosen ? shown.filter((post) => localDate(post.scheduledFor, timeZone) === chosen) : shown).sort(
+    (a, b) => a.scheduledFor.localeCompare(b.scheduledFor),
+  );
+  const pageOf = paginate(wanted, Number(query.page), PAGE_SIZE[view]);
+  const q: Query = { ...query, month, day: query.day, view };
+  const heading = chosen
+    ? new Date(`${chosen}T12:00:00Z`).toLocaleDateString('en-GB', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        timeZone: 'UTC',
+      })
+    : `All of ${new Date(`${month}-01T12:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })}`;
+  const monthName = new Date(`${month}-01T12:00:00Z`).toLocaleDateString('en-GB', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+  const chip = (active: boolean) => `chip ${active ? 'border-foreground bg-foreground text-background' : ''}`;
 
   return (
     <>
@@ -101,161 +108,212 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
         }
       />
       <section className="space-y-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <h1 className="page-title">Calendar</h1>
-            <p className="text-muted">
-              Posts that are scheduled, published or waiting on you. Times are shown in {zoneLabel(timeZone)}.
-            </p>
+        <div className="space-y-1">
+          <h1 className="page-title">Calendar</h1>
+          <p className="text-muted">
+            What is scheduled, published or waiting on you. Click a day to see its posts. Times are in{' '}
+            {zoneLabel(timeZone)}.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <nav aria-label="Month" className="flex items-center gap-1">
+            <Link
+              href={href(q, { month: shiftMonth(month, -1), day: 'all', page: undefined })}
+              className="btn btn-sm"
+              aria-label="Previous month"
+            >
+              <span className="rotate-180">
+                <Icon name="chevron" size={15} />
+              </span>
+            </Link>
+            <h2 className="min-w-40 text-center text-lg font-semibold">{monthName}</h2>
+            <Link
+              href={href(q, { month: shiftMonth(month, 1), day: 'all', page: undefined })}
+              className="btn btn-sm"
+              aria-label="Next month"
+            >
+              <Icon name="chevron" size={15} />
+            </Link>
+          </nav>
+          <Link href={href(q, { month: undefined, day: undefined, page: undefined })} className="btn btn-sm">
+            Today
+          </Link>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {allTags.length ? (
+              <nav aria-label="Filter by tag" className="flex flex-wrap items-center gap-2">
+                {allTags.map((item) => (
+                  <Link
+                    key={item.id}
+                    href={href(q, { tag: query.tag === item.id ? undefined : item.id, page: undefined })}
+                    aria-current={query.tag === item.id ? 'true' : undefined}
+                  >
+                    <span className={query.tag === item.id ? 'rounded-full ring-2 ring-accent' : ''}>
+                      <TagPill tag={item} />
+                    </span>
+                  </Link>
+                ))}
+              </nav>
+            ) : null}
           </div>
         </div>
-        {allTags.length ? (
-          <nav aria-label="Filter by tag" className="flex flex-wrap items-center gap-2 text-sm">
-            <Link
-              href="/app/calendar"
-              aria-current={tag ? undefined : 'page'}
-              className={tag ? 'pill' : 'pill pill-accent'}
-            >
-              All posts
-            </Link>
-            {allTags.map((item) => (
-              <Link
-                key={item.id}
-                href={`/app/calendar?tag=${item.id}`}
-                aria-current={tag === item.id ? 'page' : undefined}
-              >
-                <span className={tag === item.id ? 'rounded-full ring-2 ring-accent' : ''}>
-                  <TagPill tag={item} />
-                </span>
+
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+          <nav aria-label="Filter by status" className="flex flex-wrap gap-2">
+            {STATE_FILTERS.map(([key, name]) => (
+              <Link key={key} href={href(q, { state: key, page: undefined })} className={chip(state === key)}>
+                {name}
               </Link>
             ))}
           </nav>
-        ) : null}
-        {posts.data.some(isEditable) ? <DayStrip days={nextDays(timeZone)} timeZone={timeZone} /> : null}
-        {posts.data.length === 0 ? (
-          <div className="empty">
-            <h2 className="font-medium">No posts yet</h2>
-            <p className="mt-1 text-sm text-muted">Approve a weekly plan in your inbox and the posts appear here.</p>
-          </div>
-        ) : null}
-        <div className="grid items-start gap-6 xl:grid-cols-2 min-[1800px]:grid-cols-3">
-          {[...days.entries()].map(([key, items]) => (
-            <div key={key} className="space-y-2">
-              <h2 id={`day-${key}`} className="scroll-mt-24 text-sm font-medium">
-                {day(items[0]!.scheduledFor, timeZone)}
-              </h2>
-              <ul className="card divide-y divide-line-soft">
-                {items.map((post) => (
-                  <Row key={post.id} post={post}>
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <span className="font-medium">
-                        {post.account?.name ?? 'Account removed'}
-                        <span className="text-muted">
-                          {' '}
-                          · {post.account?.network} · {localTime(post.scheduledFor, timeZone)}
-                        </span>
-                      </span>
-                      <span className="flex items-center gap-2">
-                        {post.tag ? <TagPill tag={post.tag} /> : null}
-                        {post.createdBy ? <span className="pill">Written by you</span> : null}
-                        <span className={post.state === 'failed' ? 'text-danger' : 'text-muted'}>{label(post)}</span>
-                      </span>
-                    </div>
-                    <p className="line-clamp-3 whitespace-pre-wrap text-muted">{post.body}</p>
-                    {post.followUps.length && post.state === 'published' ? (
-                      <p className="text-xs text-muted">
-                        Thread: {post.followUpsSent + 1} of {post.followUps.length + 1} posted
-                      </p>
-                    ) : null}
-                    {post.followUpError ? (
-                      <p className="text-xs text-danger">
-                        {post.followUpError}{' '}
-                        <Link href={`/app/compose?rest=${post.id}`} className="font-medium underline">
-                          Post the rest as a new thread
-                        </Link>
-                      </p>
-                    ) : null}
-                    {post.publish?.error && post.state !== 'published' ? (
-                      <p className="text-xs text-danger">{post.publish.error}</p>
-                    ) : null}
-                    <div className="flex flex-wrap items-center gap-4">
-                      {allTags.length ? (
-                        <form action={setPostTagAction} className="flex items-center gap-2">
-                          <input type="hidden" name="id" value={post.id} />
-                          <label className="sr-only" htmlFor={`tag-${post.id}`}>
-                            Tag for this post
-                          </label>
-                          <select
-                            id={`tag-${post.id}`}
-                            name="tagId"
-                            defaultValue={post.tag?.id ?? ''}
-                            className="field w-auto py-1 text-xs"
-                          >
-                            <option value="">No tag</option>
-                            {allTags.map((item) => (
-                              <option key={item.id} value={item.id}>
-                                {item.name}
-                              </option>
-                            ))}
-                          </select>
-                          <button type="submit" className="text-xs font-medium text-accent hover:underline">
-                            Set tag
-                          </button>
-                        </form>
-                      ) : null}
-                      {post.permalink ? (
-                        <a
-                          href={post.permalink}
-                          className="text-accent hover:underline"
-                          rel="noreferrer"
-                          target="_blank"
-                        >
-                          View post
-                        </a>
-                      ) : null}
-                      {post.state === 'scheduled' && (!post.publish || post.publish.state === 'pending') ? (
-                        <form action={cancelPostAction}>
-                          <input type="hidden" name="id" value={post.id} />
-                          <button type="submit" className="text-danger hover:underline">
-                            Cancel
-                          </button>
-                        </form>
-                      ) : null}
-                      {post.state === 'failed' ? (
-                        <>
-                          <form action={resolvePostAction}>
-                            <input type="hidden" name="id" value={post.id} />
-                            <input type="hidden" name="outcome" value="retry" />
-                            <button type="submit" className="font-medium text-accent hover:underline">
-                              Post it again
-                            </button>
-                          </form>
-                          <form action={resolvePostAction}>
-                            <input type="hidden" name="id" value={post.id} />
-                            <input type="hidden" name="outcome" value="published" />
-                            <button type="submit" className="hover:underline">
-                              It is already up
-                            </button>
-                          </form>
-                        </>
-                      ) : null}
-                    </div>
-                    {isEditable(post) ? (
-                      <details>
-                        <summary className="cursor-pointer text-xs font-medium text-accent hover:underline">
-                          Edit words or time
-                        </summary>
-                        <div className="pt-3">
-                          <PostEditForm id={post.id} body={post.body} updatedAt={post.updatedAt} />
-                        </div>
-                      </details>
-                    ) : null}
-                  </Row>
-                ))}
-              </ul>
-            </div>
-          ))}
+          {networks.length > 1 ? (
+            <nav aria-label="Filter by network" className="flex flex-wrap gap-2">
+              {networks.map((key) => (
+                <Link
+                  key={key}
+                  href={href(q, { network: network === key ? undefined : key, page: undefined })}
+                  className={`${chip(network === key)} gap-2 !pl-1.5`}
+                >
+                  <NetworkIcon network={key} size="sm" />
+                  {NETWORK_LABEL[key] ?? key}
+                </Link>
+              ))}
+            </nav>
+          ) : null}
         </div>
+
+        <div className="overflow-hidden rounded-xl border border-border bg-surface">
+          <div className="grid grid-cols-7 border-b border-border bg-surface-2 text-xs font-medium text-muted">
+            {WEEKDAYS.map((name) => (
+              <div key={name} className="px-2 py-2 text-center sm:px-3 sm:text-left">
+                {name}
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-7">
+            {monthGrid(month)
+              .flat()
+              .map((cell) => {
+                const count = counts.get(cell.date);
+                const selected = chosen === cell.date;
+                const isToday = cell.date === today;
+                return (
+                  <Link
+                    key={cell.date}
+                    href={href(q, {
+                      day: cell.date,
+                      page: undefined,
+                      month: cell.inMonth ? month : cell.date.slice(0, 7),
+                    })}
+                    aria-current={selected ? 'date' : undefined}
+                    aria-label={`${cell.date}${count ? `, ${count.total} ${count.total === 1 ? 'post' : 'posts'}` : ''}`}
+                    className={`flex min-h-16 flex-col gap-1 border-r border-b border-line-soft p-1.5 hover:bg-surface-2 sm:min-h-24 sm:p-2 ${
+                      cell.inMonth ? '' : 'bg-surface-2 text-muted'
+                    } ${selected ? 'bg-accent-soft ring-2 ring-accent ring-inset' : ''}`}
+                  >
+                    <span
+                      className={`grid size-6 place-items-center rounded-full text-xs sm:text-sm ${
+                        isToday ? 'bg-[var(--action)] font-semibold text-white' : ''
+                      }`}
+                    >
+                      {Number(cell.date.slice(8))}
+                    </span>
+                    {count ? (
+                      <span
+                        className={`w-fit rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${
+                          count.failed
+                            ? 'bg-danger-soft text-danger'
+                            : count.scheduled
+                              ? 'bg-accent-soft text-accent'
+                              : 'bg-ok-soft text-ok'
+                        }`}
+                      >
+                        {count.total}
+                        <span className="hidden sm:inline"> {count.total === 1 ? 'post' : 'posts'}</span>
+                      </span>
+                    ) : null}
+                  </Link>
+                );
+              })}
+          </div>
+        </div>
+
+        <section aria-labelledby="day-heading" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 id="day-heading" className="text-lg font-semibold">
+                {heading}
+              </h2>
+              <p className="text-sm text-muted">
+                {pageOf.total} {pageOf.total === 1 ? 'post' : 'posts'}
+                {chosen ? (
+                  <>
+                    {' · '}
+                    <Link href={href(q, { day: 'all', page: undefined })} className="text-accent hover:underline">
+                      Show the whole month
+                    </Link>
+                  </>
+                ) : null}
+              </p>
+            </div>
+            <ViewToggle
+              current={view}
+              hrefs={{
+                grid: href(q, { view: 'grid', page: undefined }),
+                list: href(q, { view: 'list', page: undefined }),
+              }}
+            />
+          </div>
+
+          {pageOf.total === 0 ? (
+            <div className="empty">
+              <h3 className="font-medium">{inMonth.length ? 'Nothing matches' : 'No posts this month'}</h3>
+              <p className="mx-auto mt-1 max-w-md text-sm text-muted">
+                {inMonth.length
+                  ? 'Try another day or clear a filter.'
+                  : 'Approve a weekly plan in Review work and its posts appear here.'}
+              </p>
+            </div>
+          ) : view === 'grid' ? (
+            <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {pageOf.items.map((post) => (
+                <li key={post.id} className="card flex flex-col gap-3 p-5">
+                  <PostItem post={post} allTags={allTags} timeZone={timeZone} />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <ul className="card divide-y divide-line-soft">
+              {pageOf.items.map((post) => (
+                <li key={post.id} className="flex flex-col gap-3 px-5 py-4">
+                  <PostItem post={post} allTags={allTags} timeZone={timeZone} />
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {pageOf.pages > 1 ? (
+            <nav aria-label="Pages" className="flex items-center justify-between gap-3">
+              {pageOf.page > 1 ? (
+                <Link href={href(q, { page: String(pageOf.page - 1) })} className="btn btn-sm">
+                  Previous
+                </Link>
+              ) : (
+                <span />
+              )}
+              <p className="text-sm text-muted">
+                Page {pageOf.page} of {pageOf.pages}
+              </p>
+              {pageOf.page < pageOf.pages ? (
+                <Link href={href(q, { page: String(pageOf.page + 1) })} className="btn btn-sm">
+                  Next
+                </Link>
+              ) : (
+                <span />
+              )}
+            </nav>
+          ) : null}
+        </section>
       </section>
     </>
   );

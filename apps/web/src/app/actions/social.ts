@@ -4,7 +4,6 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import type { Problem } from '@ai-staff/contracts';
 import { api } from '@/lib/api';
-import { sameTimeOnDay } from '@/lib/zoned';
 import { echo, field, type FormState, fromProblem } from '@/lib/form-state';
 
 function expired(returnTo: string): never {
@@ -205,28 +204,6 @@ export async function editPostAction(_state: FormState, data: FormData): Promise
   if (!result.ok) return failed(result.problem, data, '/app/calendar', EDIT_FIELDS);
   revalidatePath('/app/calendar');
   return { notice: 'Saved.', values: echo(data, (name) => name === 'body') };
-}
-
-/** A drag on the calendar: the same time of day (UTC, as the calendar shows it), on the day it was dropped on. */
-export async function movePostAction(
-  id: string,
-  expectedUpdatedAt: string,
-  currentIso: string,
-  day: string,
-  timeZone: string,
-): Promise<{ error?: string }> {
-  const result = await api(`/social/posts/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    workspace: true,
-    // Same local time on the new day; the API keeps it on the day the person sees, across daylight-saving changes too.
-    body: { expectedUpdatedAt, scheduledFor: sameTimeOnDay(currentIso, day, timeZone) },
-  });
-  if (!result.ok) {
-    if (result.problem.status === 401) expired('/app/calendar');
-    return { error: result.problem.errors?.[0]?.message ?? result.problem.title };
-  }
-  revalidatePath('/app/calendar');
-  return {};
 }
 
 // ---- Saved @mentions ----------------------------------------------------------------------------------------
